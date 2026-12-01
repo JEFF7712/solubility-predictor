@@ -23,7 +23,10 @@ async function predict() {
         
         if (response.ok) {
             // Update Status Text
-            statusDiv.innerText = `${data.solubility} (Log(S): ${data.logS})`;
+            const spread = (data.disagreement !== undefined && data.num_models > 1)
+                ? ` ± ${data.disagreement}`
+                : '';
+            statusDiv.innerText = `${data.solubility} (Log(S): ${data.logS}${spread})`;
             statusDiv.className = data.solubility === 'Soluble' ? 'soluble' : 'insoluble';
 
             // Render 3D Molecule
