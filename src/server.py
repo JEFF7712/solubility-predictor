@@ -6,7 +6,7 @@ from pydantic import BaseModel, field_validator
 import torch
 from rdkit import Chem
 from rdkit.Chem import AllChem
-from .model import GNN
+from .ensemble import DEFAULT_HIDDEN_DIM, EnsemblePredictor, resolve_model_paths
 from .utils import smile_to_data
 import os
 import logging
@@ -20,7 +20,7 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-MODEL_PATH = os.path.join(BASE_DIR, "models", "gnn_solubility.pth")
+MODELS_DIR = os.path.join(BASE_DIR, "models")
 STATIC_DIR = os.path.join(BASE_DIR, "static")
 
 app = FastAPI(title="Solubility Predictor")
@@ -41,20 +41,18 @@ app.add_middleware(
 
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
-# Load Model
+# Load Model Ensemble
 device = torch.device('cpu')
-model = GNN(hidden_dim=160)
 try:
-    model.load_state_dict(torch.load(MODEL_PATH, map_location=device, weights_only=False))
-    logger.info("Model loaded successfully")
-except FileNotFoundError:
-    logger.error(f"Model file not found at {MODEL_PATH}")
+    model_paths = resolve_model_paths(MODELS_DIR)
+    ensemble = EnsemblePredictor.from_paths(model_paths, hidden_dim=DEFAULT_HIDDEN_DIM, device=device)
+    logger.info(f"Loaded {ensemble.num_models}-model inference ensemble successfully")
+except FileNotFoundError as e:
+    logger.error(str(e))
     raise RuntimeError("Model file not found. Cannot start server.")
 except Exception as e:
-    logger.error(f"Error loading model: {str(e)}")
+    logger.error(f"Error loading model ensemble: {str(e)}")
     raise RuntimeError(f"Error loading model: {str(e)}")
-model.to(device)
-model.eval()
 
 class Request(BaseModel):
     smiles: str
@@ -89,10 +87,8 @@ async def predict(request: FastAPIRequest, req: Request):
             raise HTTPException(400, "Molecule too large (max 500 atoms)")
         
         data.batch = torch.zeros(data.x.shape[0], dtype=torch.long)
-        data = data.to(device)
-        
-        with torch.no_grad():
-            pred = model(data).item()
+        result = ensemble.predict(data)
+        pred = result.mean
         
         if not (-20 < pred < 20):
             logger.error(f"Prediction out of expected range: {pred}")
@@ -116,6 +112,8 @@ async def predict(request: FastAPIRequest, req: Request):
         return {
             "molecule": req.smiles,
             "logS": round(pred, 4),
+            "disagreement": round(result.disagreement, 4),
+            "num_models": result.num_models,
             "solubility": "Soluble" if pred > -2.5 else "Insoluble",
             "mol_block": mol_block
         }
